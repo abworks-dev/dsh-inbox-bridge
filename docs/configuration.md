@@ -147,6 +147,31 @@ node scripts/inbox-bridge.mjs explain <key>     # 某件事走到哪一步了，
 | `INBOX_GH` | 指定 `gh` 可执行文件的路径 |
 | `INBOX_IDENTITY_KIND` / `INBOX_IDENTITY_LOGIN` / `INBOX_IDENTITY_TOKEN` | 插件启动抓取器时注入的身份 |
 
+## 装不上或更新不了时
+
+插件管理用的是本机的 pnpm。如果 pnpm 配了「包必须先存在一段时间」的供应链策略（`minimum-release-age`），刚发布的版本会被它拦下，而 pnpm 10.16 之后的某些版本在没人接住这个违规时直接报错退出：
+
+```
+[ERR_PNPM_RESOLUTION_POLICY_VIOLATIONS_UNHANDLED] 1 resolution-policy violation was
+produced but no handleResolutionPolicyViolations callback was wired to react to them.
+… (today: minimumReleaseAge) is active …
+```
+
+这不是插件的问题，也不是版本坏了：发布到今天还不到策略要求的时长。两条出路：
+
+- **等**：过了阈值再装（`pnpm config get minimum-release-age` 看阈值是多少小时）。
+- **只对这一条命令绕开**（先退出 DSH，装完再打开）：
+
+  ```powershell
+  cd "$env:USERPROFILE\.dsh\profiles\desktop"
+  pnpm add dsh-inbox-bridge@3.3.3 --config.minimum-release-age=0
+  pnpm list dsh-inbox-bridge --depth 0
+  ```
+
+  或者把本机的 `dsh-inbox-bridge-<版本>.tgz` 拷过去装本地文件（发布包没有发布时间，策略不适用）：`pnpm add file:./dsh-inbox-bridge-3.3.3.tgz`。
+
+报错里那句「无法移除 3.3.1」是 DSH 删旧版本时的后续失败，不是原因；装完核对一下 `pnpm list` 的结果即可。
+
 ## 状态放在哪
 
 状态根是插件自己的，**不是**会话所在的项目目录。按下面的顺序挑第一个真正能创建、能写入的：
