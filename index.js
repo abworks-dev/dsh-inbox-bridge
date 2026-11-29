@@ -539,8 +539,6 @@ const DEFAULTS = Object.freeze({
   resurfaceMs: 6 * 60 * 60 * 1000,
   /** one reminder at most this often when the workspace has no repo */
   offlineReminderMs: 12 * 60 * 60 * 1000,
-  /** inject while the agent is running (interrupts tool loops; off by default) */
-  injectWhileRunning: false,
   /**
    * `quiet` only queues the notice for an agent's next turn; `wakeup` also opens
    * one turn, but only for the roles in `wakeOn` and only after an idle gap (see
@@ -940,10 +938,9 @@ export function apply(ctx, config) {
     if (now - lastOfflineNoticeAt < options.offlineReminderMs) return;
     lastOfflineNoticeAt = now;
     const text = formatOfflineNotice(options, reason);
-    const { ready } = deliveryTargets([...agents.values()], options);
     // Only sessions that cannot name a repository themselves get the advice:
     // telling a session that already points at a repository is pure noise.
-    const targets = ready.filter((agent) => repoOf(agent, options, repoNames) === null);
+    const targets = [...agents.values()].filter((agent) => repoOf(agent, options, repoNames) === null);
     if (targets.length === 0) return;
     for (const agent of targets) {
       try {
@@ -1059,7 +1056,11 @@ export function apply(ctx, config) {
       if (events.length === 0) return;
       rememberEvents(events);
       // Each session gets the facts that belong to it, and the tier decides who that is.
-      const { ready, deferred } = deliveryTargets([...agents.values()], scoped);
+      // Every session is a candidate, running or not: `inject` adds model-facing
+      // context without waking the driver (dsh-agent/README.zh.md), so a turn in
+      // flight reads it at its next step instead of being interrupted. Holding it
+      // back for an idle moment starves exactly the sessions that work longest —
+      // this one waited days with twelve facts queued and never told any of them.
       // Repository-tier facts (a red default branch, an advisory, a recovery) are the
       // maintainer's ledger: only the sessions that took the repository over see them.
       // Item-tier facts hang on one PR or issue; they go to whoever is working in that
@@ -1106,7 +1107,7 @@ export function apply(ctx, config) {
       };
       const roleAllows = (agent, event) => roleAllowed(options.roles, event);
       const batches = new Map();
-      for (const agent of ready) {
+      for (const agent of roster) {
         const mine = events.filter((event) => audienceOf(event).has(keyOf(agent)) && roleAllows(agent, event));
         if (mine.length > 0) batches.set(agent, mine);
       }
@@ -1117,12 +1118,12 @@ export function apply(ctx, config) {
       // that handles facts by itself" put a stranger's reply in the wrong session
       // repeatedly, so no audience means no delivery — never a guess.
       const unclaimed = events.filter((event) => audienceOf(event).size === 0).length;
-      const unassociated = ready.length - batches.size;
+      const unassociated = roster.length - batches.size;
       if (batches.size === 0) {
-        // A running tool loop must not be interrupted: keep the events pending
-        // (no ack) and deliver them when the run goes idle.
+        // Nobody here is answered by these facts: keep them pending (no ack) so
+        // they are still there when a session claims the item or takes the
+        // repository over. This is the only reason left to hold anything.
         const why = [
-          deferred.length > 0 ? `${deferred.length} agent(s) running` : "",
           unclaimed > 0 ? `${unclaimed} in a repository nobody here works in or maintains` : "",
           unassociated > 0 ? `${unassociated} not on ${sourceLabel(scoped)}` : "",
         ]
@@ -1192,7 +1193,7 @@ export function apply(ctx, config) {
             (deliveredEvents.length !== events.length
               ? `; ${events.length - deliveredEvents.length} held for another session`
               : "") +
-            (deferred.length > 0 ? `; ${deferred.length} running agent(s) skipped` : "") +
+            (batches.size < roster.length ? `; ${roster.length - batches.size} agent(s) not on these facts` : "") +
             (unassociated > 0 ? `; ${unassociated} not on ${sourceLabel(scoped)}` : ""),
         );
         // Only what was actually handed to a session is marked delivered; leaving
@@ -1710,27 +1711,12 @@ export function apply(ctx, config) {
 }
 
 /**
- * Split the registered agents by whether they can take a notice now. Idle agents
- * queue the notice for their next turn; running agents are deferred unless the
- * config explicitly allows interrupting them.
- */
-export function deliveryTargets(agents, options) {
-  const ready = [];
-  const deferred = [];
-  const allowRunning = options?.injectWhileRunning === true;
-  for (const agent of agents) {
-    if (allowRunning || agent.status !== "running") ready.push(agent);
-    else deferred.push(agent);
-  }
-  return { ready, deferred };
-}
-
-/**
  * Hand one notice to one agent. Both paths take the whole message object: DSH
  * journals whatever it is given, so a stripped `{ content, source }` replays as a
  * user event with no id and no role and makes the stored session unreadable.
- * `waking` is the set from `wakeTargets`: those agents get `followup` (starts a
- * turn), the rest get `inject` (waits for their next step).
+ * `waking` is the set from `wakeTargets`: those agents get `followup` (queues a
+ * prompt and wakes the driver), the rest get `inject` (adds context the model
+ * reads at its next step, without waking anything — so it is safe mid-turn).
  */
 export function deliver(agent, message, waking) {
   if (waking.has(agent)) agent.followup(message);

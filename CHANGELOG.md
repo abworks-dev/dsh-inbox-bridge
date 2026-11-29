@@ -1,3 +1,8 @@
+## 未发布（等确认后定版本号）
+
+- **一直在工作的会话，终于收得到消息了。** 症状：本机会话积压 12 条（其中 11 条是它自己接管仓库的 CI 恢复通知，等了 25 分钟到 8 小时），日志每分钟写一遍 `held 11 event(s): 1 agent(s) running`，一条也没送到 agent。根因不是队列坏了，是判据错了：投递层把「agent 正在跑一个回合」当成不能送，于是 `batches` 为空、整批 held；而几乎不空闲的会话在每次轮询时都「正在跑」——越勤快越收不到东西。宿主文档 `@deepseek-ai/dsh-agent/README.zh.md` 写明 `inject()` 是「添加面向模型的上下文但**不唤醒驱动器**」，内容在**后续步骤**被读到：它本来就不打断、不开轮次。改了什么：候选集合改成整份名册，`running` 只挡唤醒（`wakePlan` 的 `not-idle` 本来就挡着），不挡送达；`held` 只剩「没有归属」一种含义；`injectWhileRunning` 配置键删除（它承诺的「打断」并不存在）。证据：新增测试「a session that is always mid-turn still gets its facts」（running 的会话 + 一条被它 claim 的条目事实 → 必须 `inject` 到）；**反向验证**：把 `if (agent.status === "running") continue;` 加回批处理循环，该测试立刻红（`a running session was never handed its fact`）。`npm run verify` **161 全绿** + docs:check + verify:install。决策见 `docs/decisions.md` D-023。
+- **顺带删掉两条为误解服务的测试。** 「only idle agents take a notice now」与「the interrupt switch delivers to running agents too」断言的是错误判据本身；换成上面那条行为测试。
+
 ## 3.3.3
 
 - **「一键补」遇到旧宿主时，说人话。** 症状：面板上点「一键补」，回来的是一句 `unknown setting: fixscope`。原因是这个插件的两半分次重载：页面那一半跟着文件走，宿主那一半只在应用重启时加载——于是新按钮会撞上还没见过它的旧宿主，而那句原文只是在报告「我不认识这个动作」。改了什么：页面把 `unknown setting` 翻成一句能照做的说明（重启 DSH 后按钮即可用，等不及就先跑命令），其余错误原样透传。证据：`client.test.mjs` 仍渲染 8 个组件无异常；`npm run verify` 连跑三次 **163 全绿**。

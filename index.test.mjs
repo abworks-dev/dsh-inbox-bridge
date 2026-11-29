@@ -11,7 +11,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join, isAbsolute } from "node:path";
 
-import { DEFAULT_ACK_HINT, admissionVerdict, audienceFor, buildMessage, buildUiPayload, checkLatestVersion, commandFailure, compareVersions, deliver, deliveryTargets, detectRepo, ensureDir, eventTier, filterUndelivered, formatEvents, formatOfflineNotice, hostRuntime, itemIdentity, keyOf, markReadVerdict, mergeConfig, overlayPreferences, roleAllowed, pollLabel, preferenceNext, repoFromInput, repoOf, repoOfKey, runCommand, sessionLabel, sessionTag, setupChecklist, probeSetup, startScopeFix, updateNotice, wakePlan, writeFailure } from "./index.js";
+import { DEFAULT_ACK_HINT, admissionVerdict, audienceFor, buildMessage, buildUiPayload, checkLatestVersion, commandFailure, compareVersions, deliver, detectRepo, ensureDir, eventTier, filterUndelivered, formatEvents, formatOfflineNotice, hostRuntime, itemIdentity, keyOf, markReadVerdict, mergeConfig, overlayPreferences, roleAllowed, pollLabel, preferenceNext, repoFromInput, repoOf, repoOfKey, runCommand, sessionLabel, sessionTag, setupChecklist, probeSetup, startScopeFix, updateNotice, wakePlan, writeFailure } from "./index.js";
 
 const idle = { status: "idle" };
 const running = { status: "running" };
@@ -55,19 +55,7 @@ function withRepos(run) {
   }
 }
 
-test("only idle agents take a notice now; running ones are deferred", () => {
-  const { ready, deferred } = deliveryTargets(new Set([idle, running]), {});
-  assert.deepEqual(ready, [idle]);
-  assert.deepEqual(deferred, [running]);
-});
 
-test("the interrupt switch delivers to running agents too", () => {
-  const { ready, deferred } = deliveryTargets(new Set([idle, running]), {
-    injectWhileRunning: true,
-  });
-  assert.deepEqual(ready, [idle, running]);
-  assert.deepEqual(deferred, []);
-});
 
 test("quiet delivery never opens a turn on its own", () => {
   const batches = new Map([[idle, [{ key: "k", role: "reviewer" }]]]);
@@ -185,10 +173,7 @@ test("an empty roles list accepts every role", () => {
   }
 });
 
-test("an agent without a status field is treated as idle", () => {
-  const { ready } = deliveryTargets(new Set([unknown]), {});
-  assert.deepEqual(ready, [unknown]);
-});
+
 
 test("the plugin watches the repository the workspace points at", () => {
   withRepos(({ repo, plain }) => {
@@ -299,8 +284,7 @@ test("a delivered key is suppressed inside the resurface window and released aft
 test("config keeps the turn-boundary default and merges poll/ack commands", () => {
   withRepos(({ repo, plain }) => {
     const inRepo = mergeConfig({ cwd: repo });
-    assert.equal(inRepo.injectWhileRunning, false);
-    assert.equal(inRepo.delivery, "quiet");
+      assert.equal(inRepo.delivery, "quiet");
     assert.equal(inRepo.maxConsecutiveWakes, 3);
     assert.equal(inRepo.repo, "example-org/example-repo");
     // The plugin runs the CLI that ships inside the package, from any workspace.
@@ -1853,4 +1837,61 @@ test("nothing is claimed about a machine that has not been probed", () => {
   // "no gh" would be a statement about something nobody looked at.
   assert.deepEqual(setupChecklist({ probed: false }), []);
   assert.ok(setupChecklist({ probed: true }).length > 0);
+});
+
+test("a session that is always mid-turn still gets its facts", async () => {
+  const root = mkdtempSync(join(tmpdir(), "inbox-busy-"));
+  const marker = join(root, "injected.json");
+  try {
+    // The whole point of `inject` is that it does not wake the driver and does
+    // not interrupt: the model reads it at its next step. So a turn in flight
+    // must not stop delivery — a session that works for days never idles, and
+    // 12 facts sat queued for one of them while every poll said 'held'.
+    const stateDir = join(root, ".work", "inbox-bridge");
+    mkdirSync(stateDir, { recursive: true });
+    writeFileSync(
+      join(stateDir, "prefs.json"),
+      `${JSON.stringify({ claims: { "owner/name#pr:9": "session-1" } }, null, 2)}\n`,
+      "utf8",
+    );
+    const agent = fakeAgent(root);
+    agent.status = "running";
+    agent.inject = (message) => writeFileSync(marker, JSON.stringify(message));
+    const ctx = fakeContext([agent]);
+    const { apply } = await import("./index.js");
+    const fact = {
+      key: "owner/name#pr:9",
+      repo: "owner/name",
+      tier: "item",
+      role: "reviewer",
+      title: "a review comment",
+      url: "https://example.invalid/pr/9",
+    };
+    apply(ctx, mergeConfig({
+      cwd: root,
+      repo: "owner/name",
+      delivery: "quiet",
+      poll: {
+        command: process.execPath,
+        args: [
+          "-e",
+          `process.stdout.write(${JSON.stringify(`${JSON.stringify({ events: [fact], skipped: null })}\n`)})`,
+        ],
+      },
+      ack: { command: process.execPath, args: ["-e", "process.stdout.write('{}\n')"] },
+    }));
+    ctx.emit("agent/status", { agent: { session: { id: "session-1" } }, status: "running" });
+    const deadline = Date.now() + 20_000;
+    while (Date.now() < deadline && !existsSync(marker)) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.equal(existsSync(marker), true, "a running session was never handed its fact");
+    const received = JSON.parse(readFileSync(marker, "utf8"));
+    // The message object is handed over whole (DSH journals it): the fact has to
+    // be somewhere inside, whatever shape `buildMessage` gives its content.
+    assert.match(JSON.stringify(received), /a review comment/u);
+    assert.equal(received.role, "user", "the notice must keep its role");
+  } finally {
+    removeTree(root);
+  }
 });
