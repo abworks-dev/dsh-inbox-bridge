@@ -1,4 +1,4 @@
-## 未发布（等确认后定版本号）
+## 3.4.1
 
 - **主动唤醒不再往正在干活的会话里塞排队轮次。** 症状（用户实测）：`delivery: wakeup` 下消息确实来了，但它**排队**而不是注入，要等 agent 干完当前回合才发出；期间越积越多，每一条都换来「再开一轮」。于是主动唤醒反而比被动（`quiet`）慢——后者一直能注入到进行中的回合。根因：送达修好之后，唤醒侧漏了同一条判据。`wakePlan` 的「空闲」读的是 `lastActive`（最后一次状态变化），一个已经跑了 30 分钟的会话这个时间戳早就超过 `wakeAfterIdleMs`，于是被判成「够安静」，接着 `followup()` 排队一条提示词并唤醒驱动器——每次轮询加一轮，当前回合结束前一个字也不说。改了什么：唤醒新增第六道门 `agent.status !== "running"`（`why: "running"`），正在跑的会话一律走 `inject`（在它的下一个步骤读到，不排新轮次）；已经在跑的会话本来就没有「开一轮」这回事，轮次已经开着。证据：新增测试「a session in the middle of a long turn is injected into, never queued as a new turn」——running + 老 `lastActive` 必须 `why: "running"` 且不唤醒，同一事实给 idle 会话仍会开一轮；**反向验证**：把守卫改成 `if (false && …)`，该测试立刻红（`a running session must not be woken`）。`npm run verify` 全绿。决策见 `docs/decisions.md` D-023 末段。
 
