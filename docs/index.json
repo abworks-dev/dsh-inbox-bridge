@@ -50,12 +50,12 @@
       },
       "versions": [
         {
-          "version": "3.3.3",
-          "publishTimestamp": 1795866250,
+          "version": "3.4.0",
+          "publishTimestamp": 1795950413,
           "source": {
             "type": "git",
             "url": "https://github.com/c3115644151/dsh-inbox-bridge",
-            "commit": "cf7eb1b231496796b28b37cae673e503d7fc58f4"
+            "commit": "bfab7eb303c4a191a4af4ba7632e7a5601f32d9a"
           },
           "engines": {
             "dsh": ">=0.1.0"
