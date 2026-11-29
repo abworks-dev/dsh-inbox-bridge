@@ -171,6 +171,32 @@ produced but no handleResolutionPolicyViolations callback was wired to react to 
 
 报错里那句「无法移除 3.3.1」是 DSH 删旧版本时的后续失败，不是原因；装完核对一下 `pnpm list` 的结果即可。
 
+### 另一条：pnpm 的 store 版本对不上
+
+```
+ERR_PNPM_UNEXPECTED_STORE  Unexpected store location
+The dependencies at "…\node_modules" are currently linked from the store at
+"…\AppData\Local\pnpm\store\v11". pnpm now wants to use the store at
+"…\AppData\Local\pnpm\store\v10" to link dependencies.
+```
+
+profile 是**某一版 pnpm** 建的（`node_modules/.modules.yaml` 里记着 `packageManager` 与 `storeDir` 两行），而这次调用的是**另一版**。桌面客户端自带一份 pnpm（`resources\app\runtime\primary-runtime\dependencies\pnpm`；0.2.2-rc.5 里是 **11.28.5**，即 store `v11`）。客户端版本比建 profile 的那次旧时，它内置的 pnpm 指向 `v10` 并拒绝工作——所以「装不上新版本」与「profile 坏了」是两件事。
+
+三条出路，风险从低到高：
+
+1. **把客户端升到与建 profile 时相同的版本**：内置 pnpm 随之匹配，之后界面里的更新就能用。
+2. **用建 profile 的那版 pnpm 直接装**（先完全退出 DSH，装完再打开）：
+
+   ```powershell
+   cd "$env:USERPROFILE\.dsh\profiles\desktop"
+   npx --yes pnpm@11.28.5 add dsh-inbox-bridge@3.4.0 --config.minimum-release-age=0
+   pnpm list dsh-inbox-bridge --depth 0
+   ```
+
+3. **用现有 pnpm 重链整个 profile**：`pnpm install`——报错信息本身就建议这条，但它会重写全部依赖的链接，出问题的面最大。
+
+想知道某台机器上是哪一版建的，读它自己记下的值，不要猜 PATH：打开 `<profile>\node_modules\.modules.yaml`，看 `packageManager` 与 `storeDir`。客户端内置的那份版本则可以读 `<安装目录>\resources\app\runtime\primary-runtime\dependencies\pnpm\package.json` 的 `version`。
+
 ## 状态放在哪
 
 状态根是插件自己的，**不是**会话所在的项目目录。按下面的顺序挑第一个真正能创建、能写入的：
