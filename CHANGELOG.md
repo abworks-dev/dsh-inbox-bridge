@@ -1,3 +1,7 @@
+## 未发布（等确认后定版本号）
+
+- **主动唤醒不再往正在干活的会话里塞排队轮次。** 症状（用户实测）：`delivery: wakeup` 下消息确实来了，但它**排队**而不是注入，要等 agent 干完当前回合才发出；期间越积越多，每一条都换来「再开一轮」。于是主动唤醒反而比被动（`quiet`）慢——后者一直能注入到进行中的回合。根因：送达修好之后，唤醒侧漏了同一条判据。`wakePlan` 的「空闲」读的是 `lastActive`（最后一次状态变化），一个已经跑了 30 分钟的会话这个时间戳早就超过 `wakeAfterIdleMs`，于是被判成「够安静」，接着 `followup()` 排队一条提示词并唤醒驱动器——每次轮询加一轮，当前回合结束前一个字也不说。改了什么：唤醒新增第六道门 `agent.status !== "running"`（`why: "running"`），正在跑的会话一律走 `inject`（在它的下一个步骤读到，不排新轮次）；已经在跑的会话本来就没有「开一轮」这回事，轮次已经开着。证据：新增测试「a session in the middle of a long turn is injected into, never queued as a new turn」——running + 老 `lastActive` 必须 `why: "running"` 且不唤醒，同一事实给 idle 会话仍会开一轮；**反向验证**：把守卫改成 `if (false && …)`，该测试立刻红（`a running session must not be woken`）。`npm run verify` 全绿。决策见 `docs/decisions.md` D-023 末段。
+
 ## 3.4.0
 
 - **一直在工作的会话，终于收得到消息了。** 症状：本机会话积压 12 条（其中 11 条是它自己接管仓库的 CI 恢复通知，等了 25 分钟到 8 小时），日志每分钟写一遍 `held 11 event(s): 1 agent(s) running`，一条也没送到 agent。根因不是队列坏了，是判据错了：投递层把「agent 正在跑一个回合」当成不能送，于是 `batches` 为空、整批 held；而几乎不空闲的会话在每次轮询时都「正在跑」——越勤快越收不到东西。宿主文档 `@deepseek-ai/dsh-agent/README.zh.md` 写明 `inject()` 是「添加面向模型的上下文但**不唤醒驱动器**」，内容在**后续步骤**被读到：它本来就不打断、不开轮次。改了什么：候选集合改成整份名册，`running` 只挡唤醒（`wakePlan` 的 `not-idle` 本来就挡着），不挡送达；`held` 只剩「没有归属」一种含义；`injectWhileRunning` 配置键删除（它承诺的「打断」并不存在）。证据：新增测试「a session that is always mid-turn still gets its facts」（running 的会话 + 一条被它 claim 的条目事实 → 必须 `inject` 到）；**反向验证**：把 `if (agent.status === "running") continue;` 加回批处理循环，该测试立刻红（`a running session was never handed its fact`）。`npm run verify` **161 全绿** + docs:check + verify:install。决策见 `docs/decisions.md` D-023。

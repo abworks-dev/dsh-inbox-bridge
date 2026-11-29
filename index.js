@@ -1727,14 +1727,16 @@ export function deliver(agent, message, waking) {
  * Decide whether this poll may open a turn, and for which event.
  *
  * A wakeup is the only way this plugin spends the user's attention without being
- * asked, so five independent gates must all pass: the mode must allow it
+ * asked, so six independent gates must all pass: the mode must allow it
  * (`delivery: wakeup`), the session must not have asked to be left alone
  * (autonomy never blocks a wake — whether a turn opens belongs to delivery;
  * `confirm` only changes what the notice says), the event's role must be one the user listed
- * (`wakeOn`, empty by default), the session must have been quiet for
- * `wakeAfterIdleMs`, and both the per-session streak and the rolling
- * `wakesPerHour` budget must have room. Anything refused is reported in `why`
- * so the log can answer "凭什么".
+ * (`wakeOn`, empty by default), the session must not be mid-turn (`followup`
+ * queues a prompt and wakes the driver, so a running session would collect one
+ * queued turn per poll and hear nothing until the current one ends), the session
+ * must have been quiet for `wakeAfterIdleMs`, and both the per-session streak and
+ * the rolling `wakesPerHour` budget must have room. Anything refused is reported
+ * in `why` so the log can answer "凭什么".
  */
 export function wakePlan(batches, options, state = {}) {
   const none = (why, considered = 0) => ({ agent: null, event: null, why, considered });
@@ -1801,6 +1803,15 @@ export function wakePlan(batches, options, state = {}) {
       }
       if ((streak.get(agent) ?? 0) >= cap) {
         why = "streak";
+        continue;
+      }
+      // A turn in flight is not a wakeup opportunity: `followup` queues a prompt
+      // for the *next* turn and wakes the driver, so waking a running session
+      // piles one queued turn per poll and says nothing until the current turn
+      // ends. The injection path already reaches it at its next step — so while
+      // an agent runs, the fact is injected, never queued as another turn.
+      if (agent.status === "running") {
+        why = "running";
         continue;
       }
       if (now - (lastActive.get(agent) ?? 0) < idleMs) {

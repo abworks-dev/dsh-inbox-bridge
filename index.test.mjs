@@ -1895,3 +1895,30 @@ test("a session that is always mid-turn still gets its facts", async () => {
     removeTree(root);
   }
 });
+
+test("a session in the middle of a long turn is injected into, never queued as a new turn", () => {
+  // `followup` queues a prompt and wakes the driver: doing that to a running
+  // session piles one queued turn per poll and says nothing until the current
+  // turn ends — the wakeup mode used to feel slower than quiet for exactly this.
+  const busy = { session: { id: "session-busy" }, status: "running" };
+  const fact = { key: "owner/name#pr:1", repo: "owner/name", role: "reviewer" };
+  const batches = new Map([[busy, [fact]]]);
+  const plan = wakePlan(
+    batches,
+    { delivery: "wakeup", wakeOn: ["reviewer"], wakeAfterIdleMs: 0, wakesPerHour: 5, maxConsecutiveWakes: 3 },
+    { now: 10_000_000, lastActive: new Map([[busy, 0]]), wakes: [], streak: new Map() },
+  );
+  assert.equal(plan.agent, null, "a running session must not be woken");
+  assert.equal(plan.why, "running");
+
+  // The same fact reaching an idle session still opens one turn: that is what
+  // wakeup mode is for.
+  const resting = { ...busy, status: "idle" };
+  const woken = wakePlan(
+    new Map([[resting, [fact]]]),
+    { delivery: "wakeup", wakeOn: ["reviewer"], wakeAfterIdleMs: 0, wakesPerHour: 5, maxConsecutiveWakes: 3 },
+    { now: 10_000_000, lastActive: new Map([[resting, 0]]), wakes: [], streak: new Map() },
+  );
+  assert.equal(woken.agent, resting);
+  assert.equal(woken.why, "ok");
+});
