@@ -1,4 +1,4 @@
-## 3.4.2
+## 未发布（等确认后定版本号）
 
 - **「一键补」的设备码不再随面板消失。** 症状（PR #12 报告，本机 3.3.x 起一直存在）：点了「一键补」，码出来了；人切去浏览器同意，面板因为失去焦点而卸载，`SetupList` 的 `fix` 是组件本地状态，随之消失；再点一次，Host 又起一个 `gh auth refresh`，给出的是**另一个码**，而第一个进程还在等——按钮停在「已发出…」，屏幕上没有可用的码。改了什么：设备流的所有权移到 Host（`createScopeFixer`：一个进程、一份最后答案、一个 `pending` 标志），通过 `status.json` 的 `setupFix` 下发给页面；页面只留「正在点」这个瞬时状态，码从 `setupFix` 读，所以重开面板会拿回同一个码，重复点会加入进行中的请求或复用还在运行的子进程。`gh` 始终不打印码时，子进程被杀掉、行上写出原因，而不是让按钮一直禁用。证据：`npm test` **165 全绿**；**反向验证**——新测试「a device code fetched by the Host is still on screen when the panel reopens」对 3.4.1 的 `client.js` 立刻红（重开的面板里没有那个码），把 `createScopeFixer` 的两条复用分支关掉，宿主侧「a second click reuses the device flow that is still waiting」「two clicks before the code arrive share one gh process」两条同时红；`docs:check` ok。
 - 口径同轮更新：`README` ×2 写用户可见行为（码会回来、重复点不会另起流程），`docs/configuration.md` 写按钮，`docs/how-it-works.md` 写机制（Host 拥有设备流与最后答案）。
