@@ -11,7 +11,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join, isAbsolute } from "node:path";
 
-import { DEFAULT_ACK_HINT, admissionVerdict, audienceFor, buildMessage, buildUiPayload, checkLatestVersion, commandFailure, compareVersions, deliver, detectRepo, ensureDir, eventTier, filterUndelivered, formatEvents, formatOfflineNotice, hostRuntime, itemIdentity, keyOf, markReadVerdict, mergeConfig, overlayPreferences, roleAllowed, pollLabel, preferenceNext, repoFromInput, repoOf, repoOfKey, runCommand, sessionLabel, sessionTag, setupChecklist, probeSetup, startScopeFix, updateNotice, wakePlan, writeFailure } from "./index.js";
+import { DEFAULT_ACK_HINT, admissionVerdict, audienceFor, buildMessage, buildUiPayload, checkLatestVersion, commandFailure, compareVersions, createScopeFixer, deliver, detectRepo, ensureDir, eventTier, filterUndelivered, formatEvents, formatOfflineNotice, hostRuntime, itemIdentity, keyOf, markReadVerdict, mergeConfig, overlayPreferences, roleAllowed, pollLabel, preferenceNext, repoFromInput, repoOf, repoOfKey, runCommand, sessionLabel, sessionTag, setupChecklist, probeSetup, startScopeFix, updateNotice, wakePlan, writeFailure } from "./index.js";
 
 const idle = { status: "idle" };
 const running = { status: "running" };
@@ -1812,16 +1812,21 @@ test("the scope row can fetch its own permission, in one click", async () => {
 });
 
 test("a device flow that never prints a code says so instead of hanging", async () => {
+  let killed = 0;
   const fake = () => {
     const child = new EventEmitter();
     child.stdout = new EventEmitter();
     child.stderr = new EventEmitter();
+    child.kill = () => {
+      killed += 1;
+    };
     return child;
   };
   const answer = await startScopeFix({ start: fake, codeWaitMs: 40 });
   assert.equal(answer.ok, false);
   assert.equal(answer.code, null);
   assert.match(answer.reason, /did not print a one-time code/u);
+  assert.equal(killed, 1, "a flow with no code must not be left running");
 
   const refused = await startScopeFix({
     start: () => {
@@ -1830,6 +1835,80 @@ test("a device flow that never prints a code says so instead of hanging", async 
   });
   assert.equal(refused.ok, false);
   assert.match(refused.reason, /ENOENT/u);
+});
+
+test("a second click reuses the device flow that is still waiting", async () => {
+  // Moving focus to the browser closes the panel. When it comes back, the page
+  // asks again; that must hand back the code from the flow already running
+  // instead of starting a second `gh auth refresh` with a different code.
+  let starts = 0;
+  let granted = 0;
+  const child = new EventEmitter();
+  child.exitCode = null;
+  const fixer = createScopeFixer({
+    now: () => 1_000,
+    onExit: (code) => {
+      if (code === 0) granted += 1;
+    },
+    start: async () => {
+      starts += 1;
+      return {
+        ok: true,
+        code: "94CD-B4B5",
+        url: "https://github.com/login/device",
+        reason: null,
+        child,
+      };
+    },
+  });
+
+  const first = await fixer.request({ cwd: "C:/work", env: {} });
+  const second = await fixer.request({ cwd: "C:/work", env: {} });
+  assert.equal(starts, 1, "the second click must not start another gh");
+  assert.equal(first.code, "94CD-B4B5");
+  assert.deepEqual(second, first);
+  assert.equal(fixer.state().pending, true);
+
+  child.exitCode = 0;
+  child.emit("exit", 0);
+  assert.equal(fixer.state().pending, false);
+  assert.equal(fixer.state().ok, true);
+  assert.equal(granted, 1);
+
+  const third = await fixer.request({ cwd: "C:/work", env: {} });
+  assert.equal(starts, 2, "after the flow ends a click may start a fresh one");
+  assert.equal(third.code, "94CD-B4B5");
+});
+
+test("two clicks before the code arrives share one gh process", async () => {
+  let starts = 0;
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const child = new EventEmitter();
+  child.exitCode = null;
+  const fixer = createScopeFixer({
+    start: async () => {
+      starts += 1;
+      await gate;
+      return {
+        ok: true,
+        code: "94CD-B4B5",
+        url: "https://github.com/login/device",
+        reason: null,
+        child,
+      };
+    },
+  });
+
+  const first = fixer.request({ cwd: "C:/work", env: {} });
+  const second = fixer.request({ cwd: "C:/work", env: {} });
+  assert.equal(starts, 1);
+  release();
+  const [one, two] = await Promise.all([first, second]);
+  assert.equal(one.code, "94CD-B4B5");
+  assert.deepEqual(two, one);
 });
 
 test("nothing is claimed about a machine that has not been probed", () => {

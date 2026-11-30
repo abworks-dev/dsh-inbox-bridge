@@ -20,7 +20,7 @@ import { readFileSync } from "node:fs";
 
 const source = readFileSync(new URL("./client.js", import.meta.url), "utf8");
 
-function statusWithWorkLeft() {
+function statusWithWorkLeft(overrides = {}) {
   return {
     label: "收件箱",
     scope: "session",
@@ -60,10 +60,11 @@ function statusWithWorkLeft() {
     ],
     setupFix: null,
     at: new Date("2026-11-28T09:00:00Z").toISOString(),
+    ...overrides,
   };
 }
 
-function harness() {
+function harness(status = statusWithWorkLeft()) {
   const slots = new Map();
   let current = "";
   let cursor = 0;
@@ -90,7 +91,7 @@ function harness() {
       // rather than pretending to fetch one.
       if (init && typeof init === "object" && "status" in init && "missing" in init) {
         const key = `${current}#seed`;
-        if (!slots.has(key)) slots.set(key, { status: statusWithWorkLeft(), missing: false });
+        if (!slots.has(key)) slots.set(key, { status, missing: false });
         cursor += 2;
         return [slots.get(key), () => {}];
       }
@@ -137,7 +138,7 @@ function harness() {
     if (name === "react-dom") return reactDom;
     throw new Error(`client.js required an unexpected module: ${name}`);
   };
-  const fetchStub = () => Promise.resolve({ ok: true, json: async () => statusWithWorkLeft() });
+  const fetchStub = () => Promise.resolve({ ok: true, json: async () => status });
 
   const loaded = [];
   const window = { __ModuleLoader__: { load: (definition) => loaded.push(definition) } };
@@ -166,14 +167,20 @@ function harness() {
   applier(ctx);
 
   const visited = [];
+  const strings = [];
+  const nodes = [];
   const walk = (node) => {
     if (node === null || node === undefined || typeof node === "boolean") return;
-    if (typeof node === "string" || typeof node === "number") return;
+    if (typeof node === "string" || typeof node === "number") {
+      strings.push(String(node));
+      return;
+    }
     if (Array.isArray(node)) {
       for (const child of node) walk(child);
       return;
     }
     const { type, props } = node;
+    if (typeof type === "string") nodes.push(node);
     if (typeof type === "function") {
       visited.push(type.name || "anonymous");
       const previous = current;
@@ -194,7 +201,7 @@ function harness() {
     walk(props.children);
   };
 
-  return { registered, walk, visited };
+  return { registered, walk, visited, strings, nodes };
 }
 
 test("the client bundle loads, registers both slots, and draws the panel", () => {
@@ -209,4 +216,31 @@ test("the client bundle loads, registers both slots, and draws the panel", () =>
   assert.ok(visited.includes("InboxBar"), `InboxBar was never rendered: ${visited.join(", ")}`);
   assert.ok(visited.includes("SetupList"), `the setup checklist was never reached: ${visited.join(", ")}`);
   assert.ok(visited.includes("Controls"), `the controls were never reached: ${visited.join(", ")}`);
+});
+
+test("a device code fetched by the Host is still on screen when the panel reopens", () => {
+  // The panel closes when focus moves to the browser. The code is a fact the
+  // Host already knows; remounting the checklist must read it back from status,
+  // not start from an empty local state and leave the user with no code.
+  const status = statusWithWorkLeft({
+    setupFix: {
+      at: new Date("2026-11-28T09:01:00Z").toISOString(),
+      ok: true,
+      code: "94CD-B4B5",
+      url: "https://github.com/login/device",
+      reason: null,
+      pending: true,
+    },
+  });
+  const { registered, walk, strings, nodes } = harness(status);
+  for (const entry of registered) walk(entry.factory({ sessionId: "s1", compact: false }));
+  assert.ok(
+    strings.some((line) => line.includes("94CD-B4B5")),
+    `the device code was not restored: ${strings.join(" | ")}`,
+  );
+  const button = nodes.find(
+    (node) => node.type === "button" && String(node.props?.title ?? "").includes("gh auth refresh"),
+  );
+  assert.ok(button, "the scope fix button was not rendered");
+  assert.equal(button.props.disabled, true, "a pending flow must not start another one");
 });

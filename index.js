@@ -370,13 +370,123 @@ export function startScopeFix({
     // way so the button always gets something to say.
     timer = setTimeout(() => {
       const match = /One-time code \(([A-Za-z0-9-]{4,})\)/u.exec(buffer);
-      finish(
-        match
-          ? { ok: true, code: match[1].toUpperCase(), url: DEVICE_URL, reason: null, child }
-          : { ok: false, code: null, url: null, reason: "gh did not print a one-time code", child },
-      );
+      if (match) {
+        finish({ ok: true, code: match[1].toUpperCase(), url: DEVICE_URL, reason: null, child });
+        return;
+      }
+      // Without a code there is nothing the person could approve in the
+      // browser. Stop the process so it does not sit in the background and
+      // leave the page showing a permanently "asked" button.
+      try {
+        child?.kill?.();
+      } catch {
+        // The process may have ended on its own while the timer was firing.
+      }
+      finish({ ok: false, code: null, url: null, reason: "gh did not print a one-time code" });
     }, codeWaitMs);
   });
+}
+
+/**
+ * Keep one device flow at a time, and keep its last answer where the page can
+ * read it again.
+ *
+ * `gh auth refresh` is interactive: it prints a one-time code, then waits for
+ * the person to approve it in a browser. The page that asked can disappear in
+ * the meantime — the panel closes when focus moves — and a second click while
+ * that process is still waiting must not start a rival flow that prints a
+ * second code and leaves the first one orphaned. This owns the single process,
+ * the last answer, and the `pending` flag the page needs to restore itself.
+ */
+export function createScopeFixer({
+  start = startScopeFix,
+  now = Date.now,
+  onExit = () => {},
+  log = () => {},
+} = {}) {
+  let state = { at: 0, ok: null, code: null, url: null, reason: null, pending: false };
+  let child = null;
+  let task = null;
+
+  const finish = (code) => {
+    child = null;
+    state = {
+      ...state,
+      pending: false,
+      ok: code === 0,
+      reason: code === 0 ? null : state.reason,
+    };
+    if (code === 0) log("the notifications scope was granted");
+    else log(`the device flow ended without the scope (exit ${code})`);
+    try {
+      onExit(code);
+    } catch {
+      // A caller's follow-up (re-probing `gh`, for example) never breaks the
+      // flow that produced it.
+    }
+  };
+
+  const watch = (proc) => {
+    child = proc;
+    // `exit` may have fired between `start()` resolving and this listener
+    // attaching; Node records the code on the child, so settle from that rather
+    // than waiting for an event that is already gone.
+    if (proc.exitCode !== undefined && proc.exitCode !== null) {
+      finish(proc.exitCode);
+      return;
+    }
+    proc.once?.("exit", (code) => {
+      if (child === proc) finish(code);
+    });
+  };
+
+  const request = async ({ cwd, env } = {}) => {
+    // A click while the code is still being asked for joins the request in
+    // flight; a click after the code arrives but before approval reuses the
+    // process. Either way `gh` is started once.
+    if (task) {
+      await task;
+      return { ...state };
+    }
+    if (child && child.exitCode == null) return { ...state };
+    task = (async () => {
+      try {
+        const answer = await start({ cwd, env });
+        state = {
+          at: now(),
+          ok: answer.ok,
+          code: answer.code,
+          url: answer.url,
+          reason: answer.reason,
+          pending: Boolean(answer.child),
+        };
+        if (answer.ok) log(`asked GitHub for the notifications scope: one-time code ${answer.code}`);
+        else log(`could not ask for the notifications scope: ${answer.reason}`);
+        if (answer.child) watch(answer.child);
+      } catch (error) {
+        state = {
+          at: now(),
+          ok: false,
+          code: null,
+          url: null,
+          reason: String(error?.message ?? error),
+          pending: false,
+        };
+        log(`could not ask for the notifications scope: ${state.reason}`);
+      }
+    })();
+    try {
+      await task;
+    } finally {
+      task = null;
+    }
+    return { ...state };
+  };
+
+  return {
+    request,
+    state: () => ({ ...state }),
+  };
 }
 
 /**
@@ -779,29 +889,27 @@ export function apply(ctx, config) {
   };
   /**
    * The last attempt at the device flow, kept only to be shown: the code, where
-   * to type it, and — after the approval lands — that it worked.
+   * to type it, and — after the approval lands — that it worked. It also owns
+   * the process, so a panel that closed and reopened can ask again without
+   * starting a second `gh auth refresh` beside the first.
    */
-  let scopeFix = { at: 0, ok: null, code: null, url: null, reason: null };
-  const watchScopeFix = (child) => {
-    child?.once?.("exit", (code) => {
-      scopeFix = { ...scopeFix, ok: code === 0, reason: code === 0 ? null : scopeFix.reason };
-      if (code === 0) {
-        // Ask again right now: the row should turn green without waiting for the
-        // next probe window.
-        try {
-          refreshSetup();
-        } catch {
-          // A probe never breaks the host.
-        }
-        log("the notifications scope was granted");
-      } else {
-        log(`the device flow ended without the scope (exit ${code})`);
+  const scopeFixer = createScopeFixer({
+    log,
+    onExit: (code) => {
+      if (code !== 0) return;
+      // Ask again right now: the row should turn green without waiting for the
+      // next probe window.
+      try {
+        refreshSetup();
+      } catch {
+        // A probe never breaks the host.
       }
-    });
-  };
+    },
+  });
 
   const uiPayload = (sessionId = null) => {
     const agent = sessionId ? agents.get(sessionId) : null;
+    const scopeFix = scopeFixer.state();
     // What this session watches: only what it took over. The instance polls the
     // union of those takeovers.
     const watched = sessionId ? sessionReposOf(sessionId) : [];
@@ -882,8 +990,9 @@ export function apply(ctx, config) {
         identity: options.identity.kind,
         probed: setupFacts.probed,
       }),
-      // The device-flow attempt behind the scope row: its code, and whether the
-      // approval has landed. `null` when nobody has tried.
+      // The device-flow attempt behind the scope row: its code, whether the
+      // process is still waiting for approval, and whether it landed. `null`
+      // when nobody has tried.
       setupFix: scopeFix.at > 0 ? scopeFix : null,
       // What the migration copied the first time a newer root was used.
       storageMoved: state.migrated?.copied?.length ? state.migrated.copied : null,
@@ -1621,23 +1730,10 @@ export function apply(ctx, config) {
                 // The one step a checklist row can perform for the user: GitHub's
                 // device flow needs their approval, nothing else. Answers with the
                 // code as soon as `gh` prints it, so the page never says "cliked".
-                const answer = await startScopeFix({ cwd: options.cwd, env: process.env });
-                scopeFix = {
-                  at: Date.now(),
-                  ok: answer.ok,
-                  code: answer.code,
-                  url: answer.url,
-                  reason: answer.reason,
-                };
-                if (answer.ok) {
-                  log(`asked GitHub for the notifications scope: one-time code ${answer.code}`);
-                } else {
-                  log(`could not ask for the notifications scope: ${answer.reason}`);
-                }
-                // The approval happens in a browser; watch for the moment it lands
-                // so the row turns green on its own.
-                watchScopeFix(answer.child);
-                return reply(200, { ok: true, fix: scopeFix, status: uiPayload(sessionId) });
+                // A second click joins the flow already running instead of
+                // starting a second `gh` that would print a different code.
+                const fix = await scopeFixer.request({ cwd: options.cwd, env: process.env });
+                return reply(200, { ok: true, fix, status: uiPayload(sessionId) });
               }
               if (action === "reset") {
                 persistPrefs({});
