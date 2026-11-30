@@ -1095,18 +1095,29 @@ window.__ModuleLoader__.load({
     /**
  * The setup checklist, and the one button on it.
  *
- * It owns its own state because the flow it starts is local to it: a click asks
- * GitHub for the `notifications` scope, GitHub answers with a one-time code,
- * and the person approves it in their own browser. Nothing else in the panel
- * needs to know any of that.
+ * A click asks GitHub for the `notifications` scope; the Host owns that process
+ * and remembers its last answer, because this component does not survive the
+ * panel closing. The page only carries the transient busy flag and the newest
+ * answer it has seen.
  */
 function SetupList({ status, text }) {
   const [busy, setBusy] = React.useState(false);
-  const [fix, setFix] = React.useState(null);
+  const [settled, setSettled] = React.useState(null);
   const [error, setError] = React.useState(null);
+  // The Host is the only memory that survives this component: moving focus
+  // closes the panel and unmounts the checklist. Every status read carries the
+  // last device-flow answer as `setupFix`, so reopening the panel must render
+  // that code again instead of forgetting it and making the button look dead.
+  const fix =
+    status.setupFix && (!settled || (status.setupFix.at ?? 0) >= (settled.at ?? 0))
+      ? status.setupFix
+      : settled;
+  // While `gh` is still waiting for the browser approval, the button must say so
+  // and must not start a rival flow; the code above stays readable meanwhile.
+  const pending = busy || Boolean(fix?.pending);
   const todo = (status.setup ?? []).filter((item) => item && item.ok === false);
   const requestScope = async () => {
-    if (busy) return;
+    if (pending) return;
     setBusy(true);
     setError(null);
     const result = await change(status, "fixscope", "1");
@@ -1123,9 +1134,9 @@ function SetupList({ status, text }) {
       );
       return;
     }
-    setFix(result.fix ?? null);
-    if (result.fix && result.fix.ok === false) setError(result.fix.reason ?? "failed");
+    setSettled(result.fix ?? null);
   };
+  const errorText = error ?? (fix?.ok === false ? fix.reason ?? "failed" : null);
   if (todo.length === 0) return null;
   return h(
     "div",
@@ -1147,12 +1158,12 @@ function SetupList({ status, text }) {
                 "button",
                 {
                   type: "button",
-                  disabled: busy,
+                  disabled: pending,
                   style: styles.seg,
                   title: item.command,
                   onClick: () => void requestScope(),
                 },
-                busy ? text.setupFixing : text.setupFixOne,
+                pending ? text.setupFixing : text.setupFixOne,
               )
             : item.command
               ? h("code", { style: styles.setupCommand }, item.command)
@@ -1174,7 +1185,7 @@ function SetupList({ status, text }) {
                 ),
               )
             : null,
-          error ? h("div", { style: styles.setupHint }, error) : null,
+          errorText ? h("div", { style: styles.setupHint }, errorText) : null,
         ),
       ),
     ),
