@@ -1,3 +1,8 @@
+## 3.4.2
+
+- **「一键补」的设备码不再随面板消失。** 症状（PR #12 报告，本机 3.3.x 起一直存在）：点了「一键补」，码出来了；人切去浏览器同意，面板因为失去焦点而卸载，`SetupList` 的 `fix` 是组件本地状态，随之消失；再点一次，Host 又起一个 `gh auth refresh`，给出的是**另一个码**，而第一个进程还在等——按钮停在「已发出…」，屏幕上没有可用的码。改了什么：设备流的所有权移到 Host（`createScopeFixer`：一个进程、一份最后答案、一个 `pending` 标志），通过 `status.json` 的 `setupFix` 下发给页面；页面只留「正在点」这个瞬时状态，码从 `setupFix` 读，所以重开面板会拿回同一个码，重复点会加入进行中的请求或复用还在运行的子进程。`gh` 始终不打印码时，子进程被杀掉、行上写出原因，而不是让按钮一直禁用。证据：`npm test` **165 全绿**；**反向验证**——新测试「a device code fetched by the Host is still on screen when the panel reopens」对 3.4.1 的 `client.js` 立刻红（重开的面板里没有那个码），把 `createScopeFixer` 的两条复用分支关掉，宿主侧「a second click reuses the device flow that is still waiting」「two clicks before the code arrive share one gh process」两条同时红；`docs:check` ok。
+- 口径同轮更新：`README` ×2 写用户可见行为（码会回来、重复点不会另起流程），`docs/configuration.md` 写按钮，`docs/how-it-works.md` 写机制（Host 拥有设备流与最后答案）。
+
 ## 3.4.1
 
 - **主动唤醒不再往正在干活的会话里塞排队轮次。** 症状（用户实测）：`delivery: wakeup` 下消息确实来了，但它**排队**而不是注入，要等 agent 干完当前回合才发出；期间越积越多，每一条都换来「再开一轮」。于是主动唤醒反而比被动（`quiet`）慢——后者一直能注入到进行中的回合。根因：送达修好之后，唤醒侧漏了同一条判据。`wakePlan` 的「空闲」读的是 `lastActive`（最后一次状态变化），一个已经跑了 30 分钟的会话这个时间戳早就超过 `wakeAfterIdleMs`，于是被判成「够安静」，接着 `followup()` 排队一条提示词并唤醒驱动器——每次轮询加一轮，当前回合结束前一个字也不说。改了什么：唤醒新增第六道门 `agent.status !== "running"`（`why: "running"`），正在跑的会话一律走 `inject`（在它的下一个步骤读到，不排新轮次）；已经在跑的会话本来就没有「开一轮」这回事，轮次已经开着。证据：新增测试「a session in the middle of a long turn is injected into, never queued as a new turn」——running + 老 `lastActive` 必须 `why: "running"` 且不唤醒，同一事实给 idle 会话仍会开一轮；**反向验证**：把守卫改成 `if (false && …)`，该测试立刻红（`a running session must not be woken`）。`npm run verify` 全绿。决策见 `docs/decisions.md` D-023 末段。
