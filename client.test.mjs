@@ -243,4 +243,12 @@ test("a device code fetched by the Host is still on screen when the panel reopen
   );
   assert.ok(button, "the scope fix button was not rendered");
   assert.equal(button.props.disabled, true, "a pending flow must not start another one");
+  // The bundle picks its locale from the host (document lang, else navigator.language),
+  // so a zh-CN machine renders 已发出… and an en-US CI runner renders asked…. Assert the
+  // pending label in whichever locale it renders — the label, not only the code, must be
+  // on screen after the panel reopens.
+  assert.ok(
+    strings.includes("已发出…") || strings.includes("asked…"),
+    "the pending label was not shown: " + strings.join(" | "),
+  );
 });
